@@ -67,4 +67,12 @@ Submitted 15 Nov 2026. Scenarios linked: actions 8592379; triggers 8592868 (fail
    whole page). Make computes a webhook's output when the event arrives, so events queued before an upload keep
    the old output: run the trigger with "Wait for new data" and send a fresh event.
 
+   Second round, 18 Nov 2026: one item left. `data.destinations[].completed_at` in "Watch completed deliveries" was
+   still text. Custom IML functions are open to every app now, so the app has one, `parseDatesInArray`
+   (`scripts/functions/parseDatesInArray/`, uploaded before the webhooks that call it), and the interface types the
+   field as a date. Make asks for the trigger to be run again and the execution URL sent in the reply.
+   Uploaded on 19 Nov 2026. The first run stopped at "function parseDatesInArray test: what Make stored differs":
+   Make answered the old (empty) test for a moment after the write, and the same upload run again read it back
+   right. The read-back of a function now asks up to four times before it calls it a difference.
+
 After approval, every change to the app (new modules, code, logo or theme) needs Make's approval again.

@@ -6,6 +6,7 @@
 //   connections/<key>/{meta.json, api.imljson, parameters.imljson}
 //   webhooks/<key>/{meta.json, api.imljson, parameters.imljson, attach.imljson, detach.imljson}
 //   modules/<name>/{meta.json, api.imljson, expect.imljson, parameters.imljson, interface.imljson, samples.imljson}
+//   functions/<name>/{code.js, test.js}   custom IML functions, copied from scripts/functions/
 
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -54,21 +55,37 @@ const label = (name) =>
 /** A field's type wherever it appears: the capture's own fields, as GET /captures/{id} returns them. */
 const KNOWN = Object.fromEntries(CAPTURE_INTERFACE.map((field) => [field.name, field]));
 
-/** Dates inside an array (such as a delivery's destinations) stay ISO 8601 text: parsing them needs a custom IML
- * function, which Make has not enabled for this app. Their label says so. */
-const TEXT_DATE = (name) => ({ name, type: 'text', label: `${label(name)} (ISO 8601)` });
+/** The custom IML function that parses the dates inside an array (such as a delivery's destinations). IML's own
+ * parseDate takes one value, so an array's dates need a function that walks it; Make's review asked for one
+ * (18 Nov 2026), custom IML functions being open to every app by then. */
+export const ARRAY_DATES_FUNCTION = 'parseDatesInArray';
+
+/** The custom IML functions, as name -> { code, test }, read from scripts/functions/<name>/. */
+export function readFunctions() {
+  const dir = join(ROOT, 'scripts', 'functions');
+  return Object.fromEntries(
+    readdirSync(dir)
+      .sort()
+      .map((name) => [
+        name,
+        {
+          code: readFileSync(join(dir, name, 'code.js'), 'utf8'),
+          test: readFileSync(join(dir, name, 'test.js'), 'utf8'),
+        },
+      ]),
+  );
+}
 
 /**
  * Make's interface for a value, from example values. A field the capture also has gets the capture's type and
  * label, so every module and trigger types it the same way (a field that is null in one event's examples is not
  * left as text). Otherwise the type comes from the first example value that is not null; dates are the API's *_at
- * fields. `inArray` marks fields inside an array, whose dates stay text.
+ * fields, inside an array as well (the trigger parses those with ARRAY_DATES_FUNCTION).
  */
 export function interfaceFor(name, values, { inArray = false } = {}) {
   const present = values.filter((value) => value !== null && value !== undefined);
   const known = KNOWN[name];
   const first = present[0];
-  if (inArray && name.endsWith('_at')) return TEXT_DATE(name);
   // page_source and s3_delivery list the same fields in every module and trigger, even where an event carries
   // only some of them.
   if (known) return { ...known };
@@ -98,6 +115,39 @@ function collectionSpec(objects, options) {
 const dataDates = (examples) => [
   ...new Set(examples.flatMap((example) => Object.keys(example.data).filter((key) => key.endsWith('_at')))),
 ];
+
+const hasDate = (value) =>
+  Array.isArray(value)
+    ? value.some(hasDate)
+    : value !== null && typeof value === 'object'
+      ? Object.entries(value).some(([key, item]) => key.endsWith('_at') || hasDate(item))
+      : false;
+
+const hasDateInArray = (value) =>
+  Array.isArray(value)
+    ? hasDate(value)
+    : value !== null && typeof value === 'object'
+      ? Object.values(value).some(hasDateInArray)
+      : false;
+
+/**
+ * The arrays at the top of an event's data that carry *_at fields, in any of its examples: the trigger passes each
+ * through ARRAY_DATES_FUNCTION, and the interface types those fields as dates. An array with dates anywhere deeper
+ * (inside a collection of the data) would be typed as dates and arrive as text, so the build refuses it instead.
+ */
+export function dataDateArrays(examples) {
+  const keys = new Set();
+  for (const example of examples) {
+    for (const [key, value] of Object.entries(example.data)) {
+      if (Array.isArray(value)) {
+        if (hasDate(value)) keys.add(key);
+      } else if (hasDateInArray(value)) {
+        throw new Error(`data.${key} holds an array with dates below the top of the event's data; parse it in webhookFor`);
+      }
+    }
+  }
+  return [...keys];
+}
 
 function webhookFor(event) {
   const filter = event.products
@@ -135,6 +185,9 @@ function webhookFor(event) {
         data: {
           '{{...}}': '{{body.data}}',
           ...Object.fromEntries(dataDates(examples).map((key) => [key, dateOf(`body.data.${key}`)])),
+          ...Object.fromEntries(
+            dataDateArrays(examples).map((key) => [key, `{{${ARRAY_DATES_FUNCTION}(body.data.${key})}}`]),
+          ),
         },
       },
     },
@@ -209,6 +262,11 @@ export function buildFiles() {
     put(`modules/${name}/expect.imljson`, module.expect);
     put(`modules/${name}/interface.imljson`, module.interface);
     if (module.samples !== null) put(`modules/${name}/samples.imljson`, module.samples);
+  }
+
+  for (const [name, { code, test }] of Object.entries(readFunctions())) {
+    put(`functions/${name}/code.js`, code);
+    put(`functions/${name}/test.js`, test);
   }
 
   return files;

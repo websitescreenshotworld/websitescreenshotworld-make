@@ -145,8 +145,8 @@
             },
             {
               "name": "completed_at",
-              "type": "text",
-              "label": "Completed at (ISO 8601)"
+              "label": "Completed at",
+              "type": "date"
             }
           ]
         }

@@ -32,9 +32,9 @@ Make's component files under `app/`, and `npm run upload` sends them to Make wit
   user cannot take the key elsewhere.
 - **Events.** Each trigger has its own webhook. Creating the webhook in a scenario adds an endpoint for that one
   event to the organization (`POST /webhook-endpoints`, shown under Developer Tools, Webhooks as "Make: ...");
-  deleting it removes the endpoint. A trigger outputs the event as the API sent it, with its dates parsed (dates
-  inside an array, such as a delivery's destinations, stay ISO 8601 text: parsing them needs a custom IML function,
-  which Make enables only on request). Other event types, such as the dashboard's test delivery, are acknowledged and
+  deleting it removes the endpoint. A trigger outputs the event as the API sent it, with its dates parsed. Dates
+  inside an array, such as the `completed_at` of a delivery's destinations, are parsed by the app's custom IML
+  function `parseDatesInArray` (`scripts/functions/`), which Make's review asked for. Other event types, such as the dashboard's test delivery, are acknowledged and
   dropped. Make gives an app no access to a delivery's raw bytes, so the `X-WSW-Signature` header cannot be
   checked here; the endpoint's address is Make's unguessable webhook URL, and it is hidden in the logs.
 

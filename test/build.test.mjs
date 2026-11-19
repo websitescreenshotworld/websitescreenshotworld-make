@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { buildFiles, triggerName } from '../scripts/build.mjs';
+import { buildFiles, dataDateArrays, readFunctions, triggerName } from '../scripts/build.mjs';
 import { EVENTS, GROUPS, MODULES, PARAMETERS_BODY } from '../scripts/definitions.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -254,11 +254,47 @@ describe('events', () => {
     visit('getCapture', read('modules/getCapture/interface.imljson'));
   });
 
-  test('dates inside an array stay text and say they are ISO 8601', () => {
+  // Make's review, 18 Nov 2026: a date inside an array must be a date too, parsed by a custom IML function.
+  test('dates inside an array are dates, parsed by the custom IML function', () => {
     const fields = read('modules/watchDeliveryCompleted/interface.imljson');
     const destinations = fields.find((field) => field.name === 'data').spec.find((field) => field.name === 'destinations');
     const completedAt = destinations.spec.spec.find((field) => field.name === 'completed_at');
-    assert.deepEqual(completedAt, { name: 'completed_at', type: 'text', label: 'Completed at (ISO 8601)' });
+    assert.deepEqual(completedAt, { name: 'completed_at', type: 'date', label: 'Completed at' });
+
+    const output = read('webhooks/deliveryCompleted/api.imljson').output;
+    assert.equal(output.data.destinations, '{{parseDatesInArray(body.data.destinations)}}');
+    // The spread of the API's own data comes first, so the parsed array replaces the text one.
+    assert.equal(Object.keys(output.data)[0], '{{...}}');
+  });
+
+  test('every array with dates in an event is parsed, and no date in the app is left as text', () => {
+    const textDates = [];
+    const visit = (where, fields) => {
+      for (const field of fields ?? []) {
+        if (field.name.endsWith('_at') && field.type !== 'date') textDates.push(`${where}.${field.name}`);
+        const inner = field.type === 'array' ? field.spec?.spec : field.spec;
+        if (Array.isArray(inner)) visit(`${where}.${field.name}`, inner);
+      }
+    };
+    for (const event of EVENTS) {
+      const examples = event.samples.map((name) => JSON.parse(readFileSync(join(ROOT, 'samples', 'events', `${name}.json`), 'utf8')));
+      const output = read(`webhooks/${event.key}/api.imljson`).output;
+      for (const key of dataDateArrays(examples)) {
+        assert.equal(output.data[key], `{{parseDatesInArray(body.data.${key})}}`, `${event.key}: data.${key}`);
+      }
+      visit(event.key, read(`modules/${triggerName(event)}/interface.imljson`));
+    }
+    assert.deepEqual(textDates, []);
+  });
+
+  test('an array with dates below the top of the data stops the build', () => {
+    assert.throws(
+      () => dataDateArrays([{ data: { delivery: { destinations: [{ completed_at: '2026-09-26T10:30:09.000Z' }] } } }]),
+      /data\.delivery holds an array with dates/,
+    );
+    assert.deepEqual(dataDateArrays([{ data: { destinations: [{ completed_at: null }], tags: ['a'], finished_at: null } }]), [
+      'destinations',
+    ]);
   });
 
   test('only the capture events can be limited to one product', () => {
@@ -278,6 +314,53 @@ describe('events', () => {
       'Website Screenshot World: Schedules Paused',
       'Website Screenshot World: Sitemap Runs Completed',
     ]);
+  });
+});
+
+describe('the custom IML function parseDatesInArray', () => {
+  // Make runs the function with nothing but JavaScript's own objects; so does this.
+  const parseDatesInArray = new Function(`${readFunctions().parseDatesInArray.code}\nreturn parseDatesInArray;`)();
+
+  test('parses the *_at text of every item, nested ones included, and copies the rest', () => {
+    const input = [
+      { slot: 1, name: 'Marketing bucket', status: 'succeeded', completed_at: '2026-09-26T10:30:09.000Z' },
+      { slot: 2, name: 'Archive', status: 'failed', completed_at: null, attempts: [{ started_at: '2026-09-26T10:30:04.512Z' }] },
+    ];
+    const parsed = parseDatesInArray(input);
+
+    assert.ok(parsed[0].completed_at instanceof Date);
+    assert.equal(parsed[0].completed_at.toISOString(), '2026-09-26T10:30:09.000Z');
+    assert.equal(parsed[0].name, 'Marketing bucket');
+    assert.equal(parsed[1].completed_at, null);
+    assert.equal(parsed[1].attempts[0].started_at.toISOString(), '2026-09-26T10:30:04.512Z');
+    // The API's answer is not changed in place.
+    assert.equal(input[0].completed_at, '2026-09-26T10:30:09.000Z');
+  });
+
+  test('leaves alone what is not ISO 8601 text under an *_at name, and what is not an array', () => {
+    const when = new Date('2026-09-26T10:30:09.000Z');
+    const parsed = parseDatesInArray([{ completed_at: 'yesterday', seen_at: when, format: '2026-09-26T10:30:09.000Z', count_at: 5 }]);
+    assert.deepEqual(parsed, [{ completed_at: 'yesterday', seen_at: when, format: '2026-09-26T10:30:09.000Z', count_at: 5 }]);
+    assert.equal(parseDatesInArray(null), null);
+    assert.equal(parseDatesInArray(undefined), undefined);
+    assert.equal(parseDatesInArray('text'), 'text');
+  });
+
+  test("Make's own test of the function passes here too", () => {
+    const failures = [];
+    const it = (name, body) => {
+      try {
+        body();
+      } catch (error) {
+        failures.push(`${name}: ${error.message}`);
+      }
+    };
+    new Function('it', 'assert', 'parseDatesInArray', readFunctions().parseDatesInArray.test)(it, assert, parseDatesInArray);
+    assert.deepEqual(failures, []);
+  });
+
+  test('fits the limit Make gives a function (5,000 characters)', () => {
+    assert.ok(readFunctions().parseDatesInArray.code.length < 5000);
   });
 });
 

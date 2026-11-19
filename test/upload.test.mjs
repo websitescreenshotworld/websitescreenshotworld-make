@@ -9,12 +9,21 @@ const APP_DIR = join(import.meta.dirname, '..', 'app');
  * An in-memory stand-in for `make.sdk`: it keeps what was written, names connections and webhooks the way Make
  * does (app name plus a number), and records every call.
  */
-function fakeMake({ appPublic = false, changeOnRead = null } = {}) {
+function fakeMake({ appPublic = false, changeOnRead = null, staleOnce = null } = {}) {
   const calls = [];
-  const state = { apps: [], sections: new Map(), connections: [], webhooks: [], modules: [] };
+  const state = { apps: [], sections: new Map(), connections: [], webhooks: [], modules: [], functions: [] };
   const record = (name, ...args) => calls.push([name, ...args]);
   const store = (key, value) => state.sections.set(key, value);
-  const load = (key) => (changeOnRead === key ? '{"changed": true}' : state.sections.get(key));
+  // staleOnce: the first read of that key answers nothing, as Make did just after a write.
+  let staleReadsLeft = staleOnce ? 1 : 0;
+  const load = (key) => {
+    if (changeOnRead === key) return '{"changed": true}';
+    if (staleOnce === key && staleReadsLeft > 0) {
+      staleReadsLeft -= 1;
+      return '';
+    }
+    return state.sections.get(key);
+  };
 
   const sdk = {
     apps: {
@@ -92,6 +101,32 @@ function fakeMake({ appPublic = false, changeOnRead = null } = {}) {
         return load(`webhook/${name}/${section}`);
       },
     },
+    functions: {
+      async list() {
+        return state.functions;
+      },
+      async create(appName, version, body) {
+        record('functions.create', body);
+        state.functions.push({ ...body });
+        return body;
+      },
+      async setCode(appName, version, name, code) {
+        record('functions.setCode', name);
+        // Make stores a function's text with its own line endings.
+        store(`function/${name}/code`, code.replace(/\n/g, '\r\n'));
+      },
+      async getCode(appName, version, name) {
+        return load(`function/${name}/code`);
+      },
+      async setTest(appName, version, name, test) {
+        record('functions.setTest', name);
+        store(`function/${name}/test`, test);
+        return true;
+      },
+      async getTest(appName, version, name) {
+        return load(`function/${name}/test`);
+      },
+    },
     modules: {
       async list() {
         return state.modules;
@@ -164,6 +199,40 @@ describe('upload', () => {
     assert.equal(state.sections.has('module/watchCaptureSucceeded/expect'), false);
     assert.ok(state.sections.has('module/takeScreenshot/expect'));
     assert.match(formatReport(report), /Nothing was published/);
+  });
+
+  test('uploads the custom IML function before the webhooks that call it, and reads it back', async () => {
+    const { sdk, calls, state } = fakeMake();
+
+    const report = await upload(sdk, APP_DIR);
+
+    assert.equal(report.ok, true, formatReport(report));
+    assert.deepEqual(callsNamed(calls, 'functions.create'), [[{ name: 'parseDatesInArray' }]]);
+    assert.match(state.sections.get('function/parseDatesInArray/code'), /^function parseDatesInArray\(items\)/);
+    assert.match(state.sections.get('function/parseDatesInArray/test'), /parseDatesInArray\(/);
+    const order = calls.map(([name]) => name);
+    assert.ok(order.indexOf('functions.setCode') < order.indexOf('webhooks.create'), 'the function comes first');
+
+    // A second run finds it and writes its text again, creating nothing.
+    await upload(sdk, APP_DIR);
+    assert.equal(callsNamed(calls, 'functions.create').length, 1);
+  });
+
+  test('stops when the function reads back differently', async () => {
+    const { sdk } = fakeMake({ changeOnRead: 'function/parseDatesInArray/code' });
+
+    const report = await upload(sdk, APP_DIR, { readBackWaitMs: 0 });
+
+    assert.equal(report.ok, false);
+    assert.match(formatReport(report), /function parseDatesInArray code.*differs/s);
+  });
+
+  test('asks again when Make answers the old text of a function just after writing it', async () => {
+    const { sdk } = fakeMake({ staleOnce: 'function/parseDatesInArray/test' });
+
+    const report = await upload(sdk, APP_DIR, { readBackWaitMs: 0 });
+
+    assert.equal(report.ok, true, formatReport(report));
   });
 
   test('a second run creates nothing new', async () => {

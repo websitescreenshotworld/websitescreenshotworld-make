@@ -64,6 +64,23 @@ function stripComments(text) {
 
 const parse = (value) => (typeof value === 'string' ? JSON.parse(stripComments(value)) : value);
 
+/** Whether two pieces of code are the same text, line endings and the end of the file aside. */
+const sameText = (left, right) =>
+  typeof left === 'string' && left.replace(/\r\n/g, '\n').trimEnd() === right.replace(/\r\n/g, '\n').trimEnd();
+
+/**
+ * Whether Make gives a function's text back as it was sent, asked a few times. Make answered the previous text for
+ * a moment after a write (19 Nov 2026: the test of a function it had just created read back empty, and the same
+ * upload run again a minute later read it back right).
+ */
+async function readsBackAs(read, sent, waitMs) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    if (sameText(await read(), sent)) return true;
+  }
+  return false;
+}
+
 function readApp(appDir) {
   const read = (path) => readFileSync(join(appDir, path), 'utf8');
   const readJson = (path) => JSON.parse(read(path));
@@ -78,6 +95,11 @@ function readApp(appDir) {
     base: read('base.imljson'),
     groups: read('groups.imljson'),
     docs: read('docs.md'),
+    functions: dirs('functions').map((name) => ({
+      name,
+      code: read(`functions/${name}/code.js`),
+      test: read(`functions/${name}/test.js`),
+    })),
     connections: dirs('connections').map((key) => ({
       key,
       meta: readJson(`connections/${key}/meta.json`),
@@ -100,7 +122,7 @@ function readApp(appDir) {
  * Uploads app/ through `sdk` (a `make.sdk` from @makehq/sdk). Returns the steps taken; stops at the first failure,
  * leaving what was already written in place.
  */
-export async function upload(sdk, appDir, { icon } = {}) {
+export async function upload(sdk, appDir, { icon, readBackWaitMs = 1500 } = {}) {
   const source = readApp(appDir);
   const { app } = source;
   const steps = [];
@@ -175,6 +197,31 @@ export async function upload(sdk, appDir, { icon } = {}) {
   );
   await step('app docs', () => sdk.apps.setDocs(appName, version, source.docs));
   if (icon) await step('app icon', () => sdk.apps.setIcon(appName, version, icon));
+
+  // Custom IML functions, by name, before the webhooks and modules that call them. Make keeps a function's code and
+  // its test as text; both are read back.
+  if (source.functions.length) {
+    const existingFunctions = (await step('list functions', () => sdk.functions.list(appName, version))) ?? [];
+    for (const fn of source.functions) {
+      await step(`function ${fn.name}`, async () => {
+        if (existingFunctions.some((item) => item.name === fn.name)) return 'exists';
+        await sdk.functions.create(appName, version, { name: fn.name });
+        return 'created';
+      });
+      await step(`function ${fn.name} code`, async () => {
+        await sdk.functions.setCode(appName, version, fn.name, fn.code);
+        const read = () => sdk.functions.getCode(appName, version, fn.name);
+        if (await readsBackAs(read, fn.code, readBackWaitMs)) return undefined;
+        throw new CheckFailure('what Make stored differs from what was sent');
+      });
+      await step(`function ${fn.name} test`, async () => {
+        await sdk.functions.setTest(appName, version, fn.name, fn.test);
+        const read = () => sdk.functions.getTest(appName, version, fn.name);
+        if (await readsBackAs(read, fn.test, readBackWaitMs)) return undefined;
+        throw new CheckFailure('what Make stored differs from what was sent');
+      });
+    }
+  }
 
   // Connections, looked up by label because Make names them.
   const connectionNames = {};

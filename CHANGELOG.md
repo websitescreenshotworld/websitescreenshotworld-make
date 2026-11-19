@@ -11,3 +11,5 @@ The first version of the Make app.
   API call. Outputs are the API's answers as they are, with dates parsed.
 - Instant triggers for captures succeeded and failed (optionally one product), page changes, deliveries, paused
   schedules and completed sitemap runs, each adding its own webhook endpoint and removing it again.
+- Dates inside an array are dates too: the `completed_at` of each of a delivery's destinations is parsed by the
+  app's custom IML function `parseDatesInArray`.
