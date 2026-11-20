@@ -75,4 +75,15 @@ Submitted 15 Nov 2026. Scenarios linked: actions 8592379; triggers 8592868 (fail
    Make answered the old (empty) test for a moment after the write, and the same upload run again read it back
    right. The read-back of a function now asks up to four times before it calls it a difference.
 
+   Approved on 19 Nov 2026 (AppBot's mail of 19:39 IST): the app is released and visible to users in every Make
+   zone, and is listed on make.com/integrations from the next day.
+
+## After approval (19 Nov 2026)
+
+The app is live for every Make user. Make's mail says the owner keeps a development version to test changes in
+before they reach users, and points to "Approval of changes in approved app" in its developer documentation
+(custom-apps-documentation/app-maintenance/updating-your-app/approved-apps). Read that page before the next change:
+`scripts/upload.mjs` was written while the app was private and under review, and what an upload reaches now - the
+development version or the live app - has not been checked since.
+
 After approval, every change to the app (new modules, code, logo or theme) needs Make's approval again.
